@@ -8,7 +8,7 @@ COMMIT=b38daf5f8572d377696e3370d2c7a2a73bdbc32c
 lists=()
 for kind in no-intro hacks; do
     [ "$kind" = no-intro ] || lists+=(--hacks)
-    for console in "Game Boy" "Game Boy Color" "Game Boy Advance"; do
+    for console in "Game Boy" "Game Boy Color" "Game Boy Advance" "Nintendo DS"; do
         list="sources/$COMMIT/$kind/$console.dat"
         if [ ! -f "$list" ]; then
             mkdir -p "${list%/*}"

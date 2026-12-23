@@ -1,11 +1,12 @@
 //! Turns lists of known ROMs into the metadata pack that Diptych reads.
 //!
 //! Usage: `diptych-db <own list.tsv> <list.dat>... --hacks <list.dat>...`. Prints one line per ROM, sorted by hash:
-//! `sha1<TAB>title<TAB>version<TAB>region<TAB>game code<TAB>base game<TAB>CRC-32`.
+//! `sha1<TAB>title<TAB>version<TAB>region<TAB>game code<TAB>base game<TAB>CRC-32<TAB>cover`.
 //! All but hash and title may be empty.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
+use std::path::Path;
 use std::{env, fs};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -36,6 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 } else {
                     String::new()
                 },
+                cover: cover(&listed.name),
                 ..if hacks { hack(&listed) } else { released(&listed) }
             };
             if let Some(other) = entries.insert(sha1, entry) {
@@ -65,8 +67,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             code,
             base,
             crc32,
+            cover,
         } = entry;
-        println!("{sha1}\t{title}\t{version}\t{region}\t{code}\t{base}\t{crc32}");
+        println!("{sha1}\t{title}\t{version}\t{region}\t{code}\t{base}\t{crc32}\t{cover}");
     }
     Ok(())
 }
@@ -157,23 +160,36 @@ struct Entry {
     /// Such as `Rev 1` or `Proto`. Empty for the usual version.
     version: String,
     region: String,
-    /// The four characters in the header of a GBA game.
+    /// The four characters in the header of a GBA game, or `NTR-` and those of a DS game.
     code: String,
     /// For a hack, the game it is made from, as far as the list says.
     base: String,
     /// Patches name the ROM they need by this.
     crc32: String,
+    /// What the cover is called in the libretro collection, if it has one, without `.png`.
+    cover: String,
+}
+
+/// Covers are called what the lists call the game, except for characters that file names cannot have.
+fn cover(name: &str) -> String {
+    name.replace(['&', '*', '/', ':', '`', '<', '>', '?', '\\', '|', '"'], "_")
 }
 
 fn released(listed: &Listed) -> Entry {
     let entry = entry(&listed.name);
+    // DS games use many codes of GBA games for other games. `NTR-` is how Nintendo starts them.
+    let prefix = match Path::new(&listed.file).extension().and_then(|kind| kind.to_str()) {
+        Some("gba") => "",
+        Some("nds") => "NTR-",
+        _ => return entry,
+    };
     let is_code = listed.serial.len() == 4 && listed.serial.bytes().all(|b| b.is_ascii_alphanumeric());
     // Homebrew has the region `World` and invents its codes, or shares them with other homebrew
     if !is_code || entry.region == "World" {
         return entry;
     }
     Entry {
-        code: listed.serial.clone(),
+        code: format!("{prefix}{}", listed.serial),
         ..entry
     }
 }
@@ -254,7 +270,14 @@ fn article_first(part: &str) -> String {
 
 /// Notes on languages and hardware, which say nothing about which game or version it is.
 fn is_detail(note: &str) -> bool {
-    const HARDWARE: [&str; 4] = ["SGB Enhanced", "GB Compatible", "Rumble Version", "NP"];
+    const HARDWARE: [&str; 6] = [
+        "SGB Enhanced",
+        "CGB+SGB Enhanced",
+        "GB Compatible",
+        "Rumble Version",
+        "NP",
+        "NDSi Enhanced",
+    ];
     note.split(", ").all(|part| HARDWARE.contains(&part))
         || note.split(',').all(|part| {
             let language = part.split('-').next().unwrap_or_default().as_bytes();
@@ -336,19 +359,22 @@ mod tests {
 
     #[test]
     fn only_codes_from_nintendo_are_trusted() {
-        for (name, serial, code) in [
-            ("Game (USA)", "ABCE", "ABCE"),
-            ("Game (USA, Europe) (Rev 1)", "ABCE", "ABCE"),
-            ("Homebrew (World) (Demo 1)", "ABCE", ""),
-            ("Game (USA)", "ABCDEF", ""),
-            ("Game (USA)", "", ""),
+        for (name, file, serial, code) in [
+            ("Game (USA)", "Game.gba", "ABCE", "ABCE"),
+            ("Game (USA, Europe) (Rev 1)", "Game.gba", "ABCE", "ABCE"),
+            ("Homebrew (World) (Demo 1)", "Game.gba", "ABCE", ""),
+            ("Game (USA)", "Game.gba", "ABCDEF", ""),
+            ("Game (USA)", "Game.gba", "", ""),
+            ("Game (USA)", "Game.nds", "ABCE", "NTR-ABCE"),
+            ("Game (USA)", "Game.gbc", "ABCE", ""),
         ] {
             let listed = Listed {
                 name: name.into(),
+                file: file.into(),
                 serial: serial.into(),
                 ..Listed::default()
             };
-            assert_eq!(released(&listed).code, code, "{name} {serial}");
+            assert_eq!(released(&listed).code, code, "{name} {file} {serial}");
         }
     }
 
@@ -371,6 +397,11 @@ mod tests {
 
         let codes: Vec<_> = entries.values().map(|entry| entry.code.as_str()).collect();
         assert_eq!(codes, ["AAAA", "AAAA", "", ""]);
+    }
+
+    #[test]
+    fn covers_have_names_of_files() {
+        assert_eq!(cover("A: B & C (USA) (Rev 1)"), "A_ B _ C (USA) (Rev 1)");
     }
 
     #[test]
@@ -408,6 +439,8 @@ mod tests {
                 "USA",
             ),
             ("Game (Brazil) (Pt-BR,En)", "Game", "", "Brazil"),
+            ("Game (USA) (NDSi Enhanced) (Rev 1)", "Game", "Rev 1", "USA"),
+            ("Game (USA) (CGB+SGB Enhanced)", "Game", "", "USA"),
             ("Untagged", "Untagged", "", ""),
         ] {
             let expected = Entry {
