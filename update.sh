@@ -21,6 +21,13 @@ for kind in no-intro hacks; do
 done
 
 cargo run --quiet --release -- data/homebrew.tsv "${lists[@]}" > sources/titles.tsv
-# The first line names this exact content, so Diptych knows when it has a new pack
-{ sha1sum < sources/titles.tsv | cut -d' ' -f1; cat sources/titles.tsv; } > pack.tsv
+# The first line has the hash of the rest, and when that content was new, so Diptych can tell which pack is newer
+hash=$(sha1sum < sources/titles.tsv | cut -d' ' -f1)
+if [ -f pack.tsv ] && [ "$(head -n 1 pack.tsv | cut -f1)" = "$hash" ] && head -n 1 pack.tsv | grep -q $'\t'; then
+    first=$(head -n 1 pack.tsv)
+else
+    first="$hash"$'\t'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+fi
+{ echo "$first"; cat sources/titles.tsv; } > pack.tsv.new
+mv pack.tsv.new pack.tsv
 echo "pack.tsv: $(wc -l < sources/titles.tsv) titles"
